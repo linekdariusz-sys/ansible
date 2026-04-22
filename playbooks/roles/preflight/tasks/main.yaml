@@ -172,11 +172,12 @@
     msg: "Required httpd modules missing"
   when:
     - http_proxy_enabled
-    - "'ssl_module' not in httpd_modules.stdout"
-      or "'proxy_module' not in httpd_modules.stdout"
-      or "'proxy_http_module' not in httpd_modules.stdout"
-      or "'headers_module' not in httpd_modules.stdout"
-
+    - >
+      'ssl_module' not in httpd_modules.stdout or
+      'proxy_module' not in httpd_modules.stdout or
+      'proxy_http_module' not in httpd_modules.stdout or
+      'headers_module' not in httpd_modules.stdout
+    
 - name: Check cert
   stat:
     path: "{{ httpd_resolved_ssl_cert_file }}"
