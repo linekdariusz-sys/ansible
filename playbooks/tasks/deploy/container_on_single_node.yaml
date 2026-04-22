@@ -1,0 +1,55 @@
+- name: Check node reachable
+  ping:
+  delegate_to: "{{ node }}"
+  register: ping_result
+  ignore_unreachable: true
+
+- name: Set node reachable flag
+  set_fact:
+    node_ok: "{{ ping_result is defined and ping_result.ping is defined }}"
+
+- name: Debug unreachable
+  debug:
+    msg: "Node {{ node }} unreachable → skipping"
+  when: not node_ok
+
+# 🔥 MUST FIX: reset stanu per node
+- name: Reset container_failed for node
+  set_fact:
+    container_failed: false
+
+- block:
+
+    - name: Preflight
+      include_role:
+        name: preflight
+
+    - name: Registry login
+      include_role:
+        name: registry
+
+    - name: Deploy container
+      include_role:
+        name: container
+
+    - name: Configure httpd
+      include_role:
+        name: httpd
+      when: container.http_proxy | default(false)
+
+    # 🔥 sukces tylko jeśli brak błędu
+    - name: Mark success only if container OK
+      set_fact:
+        deployed: "{{ not (container_failed | default(false)) }}"
+
+    - name: Debug container failure on node
+      debug:
+        msg: "Container {{ container.name }} failed on node {{ node }}"
+      when: container_failed | default(false)
+
+  when: node_ok
+  delegate_to: "{{ node }}"
+
+  rescue:
+    - debug:
+        msg: "Node {{ node }} failed → trying next"

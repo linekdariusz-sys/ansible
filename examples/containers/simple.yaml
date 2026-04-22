@@ -1,0 +1,15 @@
+containers:
+  - name: nginx-simple
+    version: v1
+    image: docker.io/library/nginx:alpine
+    nodes: [localhost]
+
+    ports:
+      - "18080:80"
+
+    recreate: false
+
+    monitoring:
+      url: "http://localhost:18080/"
+      expected_status: 200
+      timeout: 5

@@ -1,0 +1,8 @@
+- name: Login to registry
+  containers.podman.podman_login:
+    registry: "{{ registry.url }}"
+    username: "{{ registry.username }}"
+    password: "{{ registry.password }}"
+  when:
+    - registry is defined
+    - registry.enabled | default(true)

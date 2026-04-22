@@ -1,0 +1,128 @@
+containers:
+
+  - name: full
+    version: v1
+    image: my-image
+
+    nodes: [gpu-prod-1]
+
+    gpu_ids: [0]
+
+    ports:
+      - "9500:8000"
+
+    volumes:
+      - "/models:/models"
+      - "/cache:/cache"
+
+    env:
+      MODEL_PATH: /models
+
+    shm_size: 4g
+    cap_add:
+      - SYS_ADMIN
+
+    command:
+      - "python"
+      - "serve.py"
+      - "--model"
+      - "llama"
+
+    healthcheck:
+      port: 9500
+      path: /health
+      
+    startup_timeout: 100
+
+    monitoring:
+      url: "http://localhost:9500/health"
+
+    
+
+  - name: llm-big
+    version: v1
+    image: nexus.local/vllm:latest
+
+    nodes: [gpu-prod-1, localhost]
+
+    gpu_ids: [0,1,2]
+    gpu_strict: true
+    
+    ports:
+      - "9502:8000"
+    
+    base_path: "/llm-big"
+    startup_timeout: 10
+    healthcheck:
+      path: "/health"
+      port: 9502
+    
+    monitoring:
+      url: "http://localhost:9502/api/health"
+
+    
+
+  - name: grafana
+    version: v1
+    image: grafana/grafana:latest
+
+    nodes: [localhost]
+
+    base_path: "/"
+
+    ports:
+      - "9300:3000"
+
+    env:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+
+    http_proxy: true
+    recreate: true
+      
+    healthcheck:
+      port: 9300
+      path: /api/health
+      
+    startup_timeout: 100
+
+    shm_size: 4g
+    cap_add:
+      - SYS_ADMIN
+
+    volumes:
+      - "/home/darek/grafana:/zonk:z"
+    
+    monitoring:
+      url: "http://localhost:9300/api/health"
+   
+
+    
+
+
+
+  - name: grafana-sub
+    version: v1
+    image: grafana/grafana:latest
+
+    nodes: [localhost]
+
+    ports:
+      - "9301:3000"
+
+    
+    base_path: "/grafana"
+
+    env:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+
+    http_proxy: true
+    recreate: true
+
+    healthcheck:
+      path: "/api/health"
+      port: 9301
+    startup_timeout: 100
+
+    monitoring:
+      url: "http://localhost:9301/api/health"
+

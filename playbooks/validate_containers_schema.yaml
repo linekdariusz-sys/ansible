@@ -1,0 +1,83 @@
+- name: Validate containers payload is present
+  assert:
+    that:
+      - containers_to_validate is defined
+      - containers_to_validate is sequence
+      - containers_to_validate is not string
+      - containers_to_validate | length > 0
+    fail_msg: "Variable 'containers' (or 'container') must be a non-empty list of container definitions."
+
+- name: Validate required fields per container
+  assert:
+    that:
+      - item is mapping
+      - item.name is defined
+      - item.name is string
+      - item.name | trim | length > 0
+      - item.version is defined
+      - item.version is string
+      - item.version | trim | length > 0
+      - item.nodes is defined
+      - item.nodes is sequence
+      - item.nodes is not string
+      - item.nodes | length > 0
+      - (item.nodes | select('string') | list | length) == (item.nodes | length)
+    fail_msg: "Container must define non-empty: name, version, nodes (list of hostnames). Invalid item: {{ item | to_nice_yaml(indent=2) }}"
+  loop: "{{ containers_to_validate }}"
+  loop_control:
+    label: "{{ item.name | default('unnamed') }}"
+
+- name: Validate image field when required
+  assert:
+    that:
+      - item.image is defined
+      - item.image is string
+      - item.image | trim | length > 0
+    fail_msg: "Container '{{ item.name | default('unnamed') }}' must define non-empty 'image'."
+  loop: "{{ containers_to_validate }}"
+  loop_control:
+    label: "{{ item.name | default('unnamed') }}"
+  when: validation_require_image | default(true)
+
+- name: Validate optional list/map field types
+  assert:
+    that:
+      - item.ports is not defined or (item.ports is sequence and item.ports is not string)
+      - item.volumes is not defined or (item.volumes is sequence and item.volumes is not string)
+      - item.env is not defined or item.env is mapping
+      - item.extra_args is not defined or (item.extra_args is sequence and item.extra_args is not string)
+      - item.command is not defined or (item.command is sequence and item.command is not string)
+      - item.gpu_ids is not defined or (item.gpu_ids is sequence and item.gpu_ids is not string)
+      - item.device is not defined or (item.device is sequence and item.device is not string)
+      - item.cap_add is not defined or (item.cap_add is sequence and item.cap_add is not string)
+      - item.cap_drop is not defined or (item.cap_drop is sequence and item.cap_drop is not string)
+      - item.security_opt is not defined or (item.security_opt is sequence and item.security_opt is not string)
+      - item.shm_size is not defined or item.shm_size is string
+      - item.privileged is not defined or item.privileged is boolean
+      - item.restart_policy is not defined or item.restart_policy is string
+      - item.network is not defined or (item.network is sequence and item.network is not string)
+      - item.dns is not defined or (item.dns is sequence and item.dns is not string)
+      - item.etc_hosts is not defined or item.etc_hosts is mapping
+      - item.label is not defined or item.label is mapping
+      - item.ulimit is not defined or (item.ulimit is sequence and item.ulimit is not string)
+      - item.tmpfs is not defined or item.tmpfs is mapping
+      - item.memory is not defined or item.memory is string
+      - item.memory_swap is not defined or item.memory_swap is string
+      - item.cpus is not defined or item.cpus is string
+      - item.startup_timeout is not defined or (item.startup_timeout | int) > 0
+      - item.monitoring is not defined or item.monitoring is mapping
+      - item.healthcheck is not defined or item.healthcheck is mapping
+    fail_msg: "Container '{{ item.name | default('unnamed') }}' has invalid optional field type."
+  loop: "{{ containers_to_validate }}"
+  loop_control:
+    label: "{{ item.name | default('unnamed') }}"
+
+- name: Validate port mappings format
+  assert:
+    that:
+      - item.1 is string
+      - item.1 is match('^[0-9]+:[0-9]+$')
+    fail_msg: "Container '{{ item.0.name | default('unnamed') }}' has invalid port mapping '{{ item.1 }}'. Expected 'host:container', e.g. '9300:3000'."
+  loop: "{{ query('subelements', containers_to_validate, 'ports', {'skip_missing': True}) }}"
+  loop_control:
+    label: "{{ item.0.name | default('unnamed') }} -> {{ item.1 }}"

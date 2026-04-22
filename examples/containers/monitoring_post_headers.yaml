@@ -1,0 +1,25 @@
+containers:
+  - name: llm-chat-probe
+    version: v1
+    image: nexus.local/llm-chat:latest
+    nodes: [gpu-prod-1]
+
+    ports:
+      - "9600:8000"
+
+    monitoring:
+      url: "http://localhost:9600/v1/chat/completions"
+      method: POST
+      expected_status: 200
+      timeout: 15
+      headers:
+        Content-Type: application/json
+        api_key: replace-with-real-key
+      body_format: json
+      body:
+        model: llama-3.1
+        messages:
+          - role: user
+            content: ping
+        max_tokens: 8
+        temperature: 0

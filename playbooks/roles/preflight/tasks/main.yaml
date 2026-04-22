@@ -1,0 +1,292 @@
+# ========================
+# BASIC CHECKS
+# ========================
+
+- name: Check root
+  command: whoami
+  register: whoami_out
+  changed_when: false
+
+- name: Fail if not root
+  fail:
+    msg: "Run with become"
+  when:
+    - whoami_out.stdout is defined
+    - whoami_out.stdout != "root"
+
+- name: Check podman
+  command: which podman
+  register: podman_check
+  changed_when: false
+
+- name: Fail if no podman
+  fail:
+    msg: "Podman missing"
+  when:
+    - podman_check.rc is defined
+    - podman_check.rc != 0
+
+# ========================
+# COMMON
+# ========================
+
+- name: Set lifecycle action
+  set_fact:
+    lifecycle_action: "{{ lifecycle_action | default('deploy') }}"
+
+- name: Build container name
+  set_fact:
+    container_name: "{{ container.name }}-{{ container.version }}"
+
+# ========================
+# PORT CHECK (NEW)
+# ========================
+
+- name: Extract host ports
+  set_fact:
+    host_ports: >-
+      {{
+        container.ports
+        | default([])
+        | map('split', ':')
+        | map('first')
+        | list
+      }}
+
+- name: Gather container info
+  containers.podman.podman_container_info:
+    name:
+      - "{{ container_name }}"
+  register: container_info
+  when: lifecycle_action == "deploy"
+
+- name: Set container exists flag
+  set_fact:
+    container_exists: "{{ (container_info.containers | default([]) | length) > 0 }}"
+  when: lifecycle_action == "deploy"
+
+- name: Check port usage
+  shell: "ss -ltn '( sport = :{{ item }} )' | tail -n +2"
+  register: port_checks
+  loop: "{{ host_ports }}"
+  changed_when: false
+  when:
+    - lifecycle_action == "deploy"
+    - host_ports | length > 0
+
+- name: Detect port conflicts
+  set_fact:
+    port_conflicts: >-
+      {{
+        port_checks.results
+        | selectattr('stdout', '!=', '')
+        | map(attribute='item')
+        | list
+      }}
+  when: port_checks is defined
+
+- name: Decide if port conflict allowed
+  set_fact:
+    port_conflict_allowed: >-
+      {{
+        container_exists | default(false)
+      }}
+  when: lifecycle_action == "deploy"
+
+- name: Fail if port in use
+  fail:
+    msg: "Ports already in use: {{ port_conflicts }}"
+  when:
+    - lifecycle_action == "deploy"
+    - port_conflicts is defined
+    - port_conflicts | length > 0
+    - not port_conflict_allowed
+
+- name: Validate healthcheck config
+  fail:
+    msg: "healthcheck.port and healthcheck.path are required"
+  when:
+    - container.healthcheck is defined
+    - container.healthcheck.port is not defined or container.healthcheck.path is not defined
+
+# ========================
+# HTTPD
+# ========================
+
+- name: Set http_proxy_enabled
+  set_fact:
+    http_proxy_enabled: "{{ container.http_proxy | default(false) }}"
+
+- name: Resolve httpd target host
+  set_fact:
+    httpd_target_host: "{{ node | default(inventory_hostname) }}"
+  when: http_proxy_enabled
+
+- name: Resolve httpd host variables
+  set_fact:
+    httpd_target_vars: "{{ hostvars[httpd_target_host] | default({}) }}"
+  when: http_proxy_enabled
+
+- name: Resolve httpd TLS settings
+  set_fact:
+    httpd_resolved_server_name: >-
+      {{
+        httpd_target_vars.httpd_server_name
+        | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+      }}
+    httpd_resolved_ssl_cert_file: >-
+      {{
+        httpd_target_vars.httpd_ssl_cert_file
+        | default('/etc/pki/tls/certs/' ~ (
+          httpd_target_vars.httpd_server_name
+          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+        ) ~ '.crt')
+      }}
+    httpd_resolved_ssl_key_file: >-
+      {{
+        httpd_target_vars.httpd_ssl_key_file
+        | default('/etc/pki/tls/private/' ~ (
+          httpd_target_vars.httpd_server_name
+          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+        ) ~ '.key')
+      }}
+  when: http_proxy_enabled
+
+- name: Check httpd installed
+  command: which httpd
+  register: httpd_check
+  ignore_errors: true
+  changed_when: false
+  when: http_proxy_enabled
+
+- name: Fail if httpd missing
+  fail:
+    msg: "httpd is required when http_proxy=true"
+  when:
+    - http_proxy_enabled
+    - httpd_check.rc != 0
+
+- name: Check httpd modules
+  command: httpd -M
+  register: httpd_modules
+  changed_when: false
+  when: http_proxy_enabled
+
+- name: Fail if mod_ssl missing
+  fail:
+    msg: "mod_ssl missing"
+  when:
+    - http_proxy_enabled
+    - "'ssl_module' not in httpd_modules.stdout"
+
+- name: Fail if proxy modules missing
+  fail:
+    msg: "proxy modules missing"
+  when:
+    - http_proxy_enabled
+    - "'proxy_module' not in httpd_modules.stdout or 'proxy_http_module' not in httpd_modules.stdout"
+
+- name: Fail if headers module missing
+  fail:
+    msg: "headers_module missing"
+  when:
+    - http_proxy_enabled
+    - "'headers_module' not in httpd_modules.stdout"
+
+- name: Check cert
+  stat:
+    path: "{{ httpd_resolved_ssl_cert_file }}"
+  register: cert_file
+  when: http_proxy_enabled
+
+- name: Check key
+  stat:
+    path: "{{ httpd_resolved_ssl_key_file }}"
+  register: key_file
+  when: http_proxy_enabled
+
+- name: Fail if cert missing
+  fail:
+    msg: "SSL certificate missing: {{ httpd_resolved_ssl_cert_file }}"
+  when:
+    - http_proxy_enabled
+    - not cert_file.stat.exists
+
+- name: Fail if key missing
+  fail:
+    msg: "SSL key missing: {{ httpd_resolved_ssl_key_file }}"
+  when:
+    - http_proxy_enabled
+    - not key_file.stat.exists
+
+# ========================
+# GPU CHECK (SOFT)
+# ========================
+
+- name: Set GPU check flag
+  set_fact:
+    gpu_check_enabled: "{{ container.gpu_ids is defined }}"
+
+- name: Gather all container info for GPU check
+  containers.podman.podman_container_info: {}
+  register: all_container_info
+  when: gpu_check_enabled
+
+- name: Init GPU usage map
+  set_fact:
+    gpu_usage_map: {}
+  when: gpu_check_enabled
+
+- name: Build GPU usage map
+  set_fact:
+    gpu_usage_map: "{{ gpu_usage_map | combine({ container_info_name: container_info_gpu_ids }) }}"
+  vars:
+    container_info_name: "{{ item.Name | default(item.Name | default('unknown')) | regex_replace('^/', '') }}"
+    container_info_gpu_ids: >-
+      {{
+        item.HostConfig.DeviceRequests
+        | default([])
+        | map(attribute='DeviceIDs')
+        | flatten
+        | list
+      }}
+  loop: "{{ all_container_info.containers | default([]) }}"
+  loop_control:
+    label: "{{ item.Name | default('unknown') }}"
+  when:
+    - gpu_check_enabled
+    - item.State.Running | default(false)
+
+- name: Extract used GPUs
+  set_fact:
+    used_gpus: "{{ gpu_usage_map.values() | list | flatten | list }}"
+  when: gpu_usage_map is defined
+
+- name: Fail if GPU conflict
+  fail:
+    msg: >-
+      GPU {{ item }} conflict:
+      used by {{
+        gpu_usage_map
+        | dict2items
+        | selectattr('value', 'contains', item | string)
+        | map(attribute='key')
+        | join(', ')
+      }},
+      requested by {{ container_name }}
+  when:
+    - gpu_check_enabled
+    - used_gpus is defined
+    - item | string in (used_gpus | map('string') | list)
+    - not (
+        container.recreate | default(false)
+        and
+        container_name in (
+          gpu_usage_map
+          | dict2items
+          | selectattr('value', 'contains', item | string)
+          | map(attribute='key')
+          | list
+        )
+      )
+  loop: "{{ container.gpu_ids }}"

@@ -1,0 +1,7 @@
+# Example host-level httpd/TLS settings.
+# Rename this file to match an inventory host, for example:
+# host_vars/gpu-prod-1.yaml
+
+httpd_server_name: app.example.com
+httpd_ssl_cert_file: /etc/pki/tls/certs/app.example.com.crt
+httpd_ssl_key_file: /etc/pki/tls/private/app.example.com.key

@@ -1,0 +1,23 @@
+- set_fact:
+    remove_success: false
+
+- name: Remove from nodes
+  include_tasks: "{{ playbook_dir }}/tasks/remove/container_from_single_node.yaml"
+  loop: "{{ container.nodes }}"
+  loop_control:
+    loop_var: node
+  when: not remove_success
+
+# ✅ soft result
+- name: Mark remove result
+  set_fact:
+    remove_results: "{{ remove_results | default([]) + [ {
+      'name': container.name,
+      'version': container.version,
+      'status': ( 'success' if remove_success else 'failed' )
+    } ] }}"
+
+- name: Log remove failure (soft)
+  debug:
+    msg: "Container {{ container.name }} not removed on any node"
+  when: not remove_success

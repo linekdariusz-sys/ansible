@@ -1,0 +1,90 @@
+# Play 1: walidacja danych + zbudowanie grupy hostów wyłącznie z containers.nodes
+# (żeby nie iterować po całym inventory i nie uruchamiać walidacji na każdym hoście)
+- hosts: localhost
+  gather_facts: false
+
+  tasks:
+
+    - name: Validate containers schema (once, on controller)
+      ansible.builtin.include_tasks: validate_containers_schema.yaml
+      vars:
+        containers_to_validate: "{{ containers }}"
+        validation_require_image: false
+
+    - name: Register monitor target hosts from containers.nodes
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: monitor_hosts
+      loop: "{{ containers | map(attribute='nodes') | flatten | unique | list }}"
+
+# Play 2: tylko hosty wskazane w definicjach kontenerów
+- hosts: monitor_hosts
+  gather_facts: false
+  become: true
+
+  tasks:
+
+    - name: Set containers list
+      ansible.builtin.set_fact:
+        containers_list: "{{ containers }}"
+
+    - name: Monitor containers (self-healing + report)
+      ansible.builtin.include_tasks: monitor_single.yaml
+      loop: "{{ containers_list }}"
+      loop_control:
+        loop_var: container_def
+      when: inventory_hostname in (container_def.nodes | default([]))
+
+# ========================
+# COLLECT + REPORT
+# ========================
+
+- hosts: localhost
+  gather_facts: false
+
+  tasks:
+
+    - name: Set report timestamp (human readable)
+      ansible.builtin.set_fact:
+        report_time: "{{ lookup('pipe', 'date \"+%Y-%m-%d %H:%M:%S\"') }}"
+      run_once: true
+
+    - name: Build global report
+      ansible.builtin.set_fact:
+        all_reports: >-
+          {{
+            hostvars
+            | dict2items
+            | map(attribute='value.node_report')
+            | select('defined')
+            | list
+            | flatten
+          }}
+
+    - ansible.builtin.debug:
+        var: all_reports
+
+    - name: Generate HTML report
+      ansible.builtin.template:
+        src: roles/report/templates/report.html.j2
+        dest: report.html
+
+    - name: Check if any container unhealthy/unreachable
+      ansible.builtin.set_fact:
+        monitor_failed: >-
+          {{
+            all_reports
+            | selectattr('status', 'in', ['failed', 'unreachable'])
+            | list
+            | length > 0
+          }}
+
+    - name: Fail playbook if monitoring detected problems
+      ansible.builtin.fail:
+        msg: "Monitoring detected issues: {{ all_reports }}"
+      when: monitor_failed
+
+    - name: Collect reports from all hosts
+      ansible.builtin.set_fact:
+        all_reports: "{{ groups['all'] | map('extract', hostvars, 'node_report') | select('defined') | list | flatten }}"
+      run_once: true

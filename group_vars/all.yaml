@@ -1,0 +1,4 @@
+registry:
+  url: nexus.local
+  username: admin
+  password: admin

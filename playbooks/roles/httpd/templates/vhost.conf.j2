@@ -1,0 +1,34 @@
+# Managed by Ansible
+
+<VirtualHost *:80>
+    ServerName {{ httpd_resolved_server_name }}
+    Redirect / https://{{ httpd_resolved_server_name }}/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName {{ httpd_resolved_server_name }}
+
+    SSLEngine on
+    SSLCertificateFile {{ httpd_resolved_ssl_cert_file }}
+    SSLCertificateKeyFile {{ httpd_resolved_ssl_key_file }}
+    SSLProtocol all -SSLv3 -TLSv1 -TLSv1.1
+    SSLCipherSuite HIGH:!aNULL:!MD5:!3DES
+    SSLHonorCipherOrder on
+    SSLCompression off
+    SSLSessionTickets off
+
+    ProxyPreserveHost On
+
+    RequestHeader set X-Forwarded-Proto "https"
+    RequestHeader set X-Forwarded-Port "443"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+    ProxyPass {{ container.base_path }} http://127.0.0.1:{{ httpd_port }}/ retry=0
+    ProxyPassReverse {{ container.base_path }} http://127.0.0.1:{{ httpd_port }}/
+
+    ErrorLog logs/{{ container.name }}_error.log
+    CustomLog logs/{{ container.name }}_access.log combined
+</VirtualHost>

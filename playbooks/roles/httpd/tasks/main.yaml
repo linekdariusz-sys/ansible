@@ -1,0 +1,184 @@
+# ========================
+# PATH
+# ========================
+
+- name: Resolve httpd target host
+  set_fact:
+    httpd_target_host: "{{ node | default(inventory_hostname) }}"
+
+- name: Resolve httpd host variables
+  set_fact:
+    httpd_target_vars: "{{ hostvars[httpd_target_host] | default({}) }}"
+
+- name: Resolve httpd TLS settings
+  set_fact:
+    httpd_resolved_server_name: >-
+      {{
+        httpd_target_vars.httpd_server_name
+        | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+      }}
+    httpd_resolved_ssl_cert_file: >-
+      {{
+        httpd_target_vars.httpd_ssl_cert_file
+        | default('/etc/pki/tls/certs/' ~ (
+          httpd_target_vars.httpd_server_name
+          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+        ) ~ '.crt')
+      }}
+    httpd_resolved_ssl_key_file: >-
+      {{
+        httpd_target_vars.httpd_ssl_key_file
+        | default('/etc/pki/tls/private/' ~ (
+          httpd_target_vars.httpd_server_name
+          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+        ) ~ '.key')
+      }}
+
+- name: Decide vhost file
+  set_fact:
+    vhost_file: >-
+      {{
+        '/etc/httpd/conf.d/zzz-root.conf'
+        if container.base_path == '/'
+        else '/etc/httpd/conf.d/' + container.name + '.conf'
+      }}
+
+- name: Set backup directory
+  set_fact:
+    backup_dir: "/etc/httpd/conf.d/.backup"
+
+# ========================
+# PREPARE
+# ========================
+
+- name: Ensure backup directory exists
+  file:
+    path: "{{ backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Generate timestamp
+  set_fact:
+    backup_ts: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"
+
+# ========================
+# REMOVE
+# ========================
+
+- name: Remove httpd config
+  when: lifecycle_action | default('deploy') == "remove"
+  block:
+
+    - name: Check if config exists
+      stat:
+        path: "{{ vhost_file }}"
+      register: vhost_stat
+
+    - name: Backup before delete
+      copy:
+        src: "{{ vhost_file }}"
+        dest: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+        remote_src: true
+      when: vhost_stat.stat.exists
+
+    - name: Delete config
+      file:
+        path: "{{ vhost_file }}"
+        state: absent
+      when: vhost_stat.stat.exists
+
+    - name: Validate config
+      command: apachectl configtest
+      register: apache_test
+      changed_when: false
+
+    - name: Fail if invalid
+      fail:
+        msg: "Apache config invalid after removal"
+      when: apache_test.rc != 0
+
+    - name: Reload httpd
+      service:
+        name: httpd
+        state: reloaded
+
+  rescue:
+
+    - name: Restore config
+      copy:
+        src: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+        dest: "{{ vhost_file }}"
+        remote_src: true
+      ignore_errors: true
+
+    - name: Reload after rollback
+      service:
+        name: httpd
+        state: reloaded
+
+    - fail:
+        msg: "HTTPD remove failed → rollback executed"
+
+# ========================
+# DEPLOY
+# ========================
+
+- name: Deploy httpd config
+  when: lifecycle_action | default('deploy') != "remove"
+  block:
+
+    - name: Backup existing config
+      copy:
+        src: "{{ vhost_file }}"
+        dest: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+        remote_src: true
+      ignore_errors: true
+
+    - name: Extract httpd backend port
+      set_fact:
+        httpd_port: >-
+          {{
+            (container.ports | default([]) | first | default('0:0')).split(':')[0]
+          }}
+
+    - name: Deploy template
+      template:
+        src: vhost.conf.j2
+        dest: "{{ vhost_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Validate config
+      command: apachectl configtest
+      register: apache_test
+      changed_when: false
+
+    - name: Fail if invalid
+      fail:
+        msg: "Apache config test failed"
+      when: apache_test.rc != 0
+
+    - name: Reload httpd
+      service:
+        name: httpd
+        state: reloaded
+
+  rescue:
+
+    - name: Restore previous config
+      copy:
+        src: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+        dest: "{{ vhost_file }}"
+        remote_src: true
+      ignore_errors: true
+
+    - name: Reload after rollback
+      service:
+        name: httpd
+        state: reloaded
+
+    - fail:
+        msg: "HTTPD deploy failed → rollback executed"

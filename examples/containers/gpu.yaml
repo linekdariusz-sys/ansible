@@ -1,0 +1,32 @@
+containers:
+  - name: llm-gpu
+    version: v1
+    image: nexus.local/vllm:latest
+    nodes: [gpu-prod-1, localhost]
+
+    gpu_ids: [0, 1]
+    gpu_strict: true
+
+    ports:
+      - "9502:8000"
+
+    shm_size: 4g
+    cap_add:
+      - SYS_ADMIN
+
+    command:
+      - python
+      - serve.py
+      - --model
+      - llama
+
+    healthcheck:
+      port: 9502
+      path: /health
+
+    startup_timeout: 120
+
+    monitoring:
+      url: "http://localhost:9502/health"
+      expected_status: 200
+      timeout: 10

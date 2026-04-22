@@ -1,0 +1,96 @@
+containers:
+  - name: full-featured
+    version: v1
+    image: nexus.local/full-featured:latest
+    nodes: [gpu-prod-1, gpu-prod-2, localhost]
+
+    recreate: true
+    http_proxy: true
+    base_path: /full-featured
+
+    ports:
+      - "9700:8000"
+      - "9701:9000"
+
+    volumes:
+      - "/srv/full-featured/data:/app/data:z"
+      - "/srv/full-featured/cache:/app/cache:z"
+
+    env:
+      APP_ENV: production
+      MODEL_PATH: /app/data/model
+      LOG_LEVEL: info
+
+    command:
+      - python
+      - -m
+      - app.server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+
+    gpu_ids: [0]
+    gpu_strict: true
+
+    device:
+      - "/dev/fuse:/dev/fuse:rwm"
+
+    shm_size: 8g
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    cap_drop:
+      - MKNOD
+    security_opt:
+      - label=disable
+    privileged: false
+
+    restart_policy: always
+    network:
+      - bridge
+    hostname: full-featured
+    user: "1000:1000"
+    workdir: /app
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    etc_hosts:
+      internal-api.local: 10.10.10.20
+    label:
+      app: full-featured
+      owner: platform
+    ulimit:
+      - nofile=65535:65535
+    tmpfs:
+      /tmp: rw,size=512m,mode=1777
+    memory: 16g
+    memory_swap: 20g
+    cpus: "4"
+    userns: keep-id
+    ipc: host
+    log_driver: k8s-file
+    log_opt:
+      max_size: 50mb
+
+    healthcheck:
+      port: 9700
+      path: /health
+
+    startup_timeout: 180
+
+    monitoring:
+      url: "http://localhost:9700/v1/health/deep"
+      method: POST
+      expected_status: 200
+      timeout: 20
+      headers:
+        Content-Type: application/json
+        X-Probe: ansible-monitor
+      body_format: json
+      body:
+        checks:
+          - database
+          - model
+          - queue
+        verbose: false

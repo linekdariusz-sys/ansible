@@ -1,0 +1,50 @@
+- hosts: localhost
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Prepare containers list for schema validation
+      set_fact:
+        containers_to_validate: "{{ [container] if container is defined else containers }}"
+
+    - name: Validate containers schema
+      include_tasks: validate_containers_schema.yaml
+      vars:
+        validation_require_image: false
+
+    - name: Decide containers list
+      set_fact:
+        containers_to_run: >-
+          {{
+            [container] if (container is defined)
+            else containers
+          }}
+
+    - name: Remove each container
+      include_tasks: "{{ playbook_dir }}/tasks/remove/container_from_nodes.yaml"
+      loop: "{{ containers_to_run }}"
+      loop_control:
+        loop_var: container_item
+      vars:
+        container: "{{ container_item }}"
+
+    # ✅ raport końcowy
+    - name: Show remove summary
+      debug:
+        var: remove_results
+    
+    - name: Check if any remove failed
+      set_fact:
+        remove_failed: >-
+          {{
+            remove_results
+            | selectattr('status', 'equalto', 'failed')
+            | list
+            | length > 0
+          }}
+
+    - name: Fail playbook if any remove failed
+      fail:
+        msg: "Some containers failed to remove: {{ remove_results }}"
+      when: remove_failed

@@ -1,0 +1,44 @@
+- hosts: localhost
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Prepare containers list for schema validation
+      set_fact:
+        containers_to_validate: "{{ [container] if container is defined else containers }}"
+
+    - name: Validate containers schema
+      include_tasks: validate_containers_schema.yaml
+      vars:
+        validation_require_image: true
+
+    - set_fact:
+        containers_to_run: "{{ [container] if container is defined else containers }}"
+
+    - include_tasks: "{{ playbook_dir }}/tasks/deploy/container_on_nodes.yaml"
+      loop: "{{ containers_to_run }}"
+      loop_control:
+        loop_var: container_item
+      vars:
+        container: "{{ container_item }}"
+
+    # ✅ raport końcowy
+    - name: Show deployment summary
+      debug:
+        var: deploy_results
+
+    - name: Check if any deployment failed
+      set_fact:
+        deploy_failed: >-
+          {{
+            deploy_results
+            | selectattr('status', 'equalto', 'failed')
+            | list
+            | length > 0
+          }}
+
+    - name: Fail playbook if any deployment failed
+      fail:
+        msg: "Some containers failed to deploy: {{ deploy_results }}"
+      when: deploy_failed
