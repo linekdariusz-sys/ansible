@@ -94,6 +94,11 @@
   when: not container_skip
   block:
 
+    - name: Pull image
+      containers.podman.podman_image:
+        name: "{{ container.image }}"
+        pull: true
+
     - name: Ensure container is started
       containers.podman.podman_container:
         name: "{{ container_name }}"
@@ -129,7 +134,6 @@
         ipc: "{{ container.ipc | default(omit) }}"
         log_driver: "{{ container.log_driver | default(omit) }}"
         log_opt: "{{ container.log_opt | default(omit) }}"
-        pull: true
       register: container_result
 
     - name: Wait for container health
