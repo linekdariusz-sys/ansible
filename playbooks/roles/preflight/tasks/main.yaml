@@ -39,7 +39,7 @@
     container_name: "{{ container.name }}-{{ container.version }}"
 
 # ========================
-# PORT CHECK (NEW)
+# PORT CHECK
 # ========================
 
 - name: Extract host ports
@@ -87,10 +87,7 @@
 
 - name: Decide if port conflict allowed
   set_fact:
-    port_conflict_allowed: >-
-      {{
-        container_exists | default(false)
-      }}
+    port_conflict_allowed: "{{ container_exists | default(false) }}"
   when: lifecycle_action == "deploy"
 
 - name: Fail if port in use
@@ -138,16 +135,14 @@
       {{
         httpd_target_vars.httpd_ssl_cert_file
         | default('/etc/pki/tls/certs/' ~ (
-          httpd_target_vars.httpd_server_name
-          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+          httpd_resolved_server_name
         ) ~ '.crt')
       }}
     httpd_resolved_ssl_key_file: >-
       {{
         httpd_target_vars.httpd_ssl_key_file
         | default('/etc/pki/tls/private/' ~ (
-          httpd_target_vars.httpd_server_name
-          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+          httpd_resolved_server_name
         ) ~ '.key')
       }}
   when: http_proxy_enabled
@@ -172,26 +167,15 @@
   changed_when: false
   when: http_proxy_enabled
 
-- name: Fail if mod_ssl missing
+- name: Fail if required httpd modules missing
   fail:
-    msg: "mod_ssl missing"
+    msg: "Required httpd modules missing"
   when:
     - http_proxy_enabled
     - "'ssl_module' not in httpd_modules.stdout"
-
-- name: Fail if proxy modules missing
-  fail:
-    msg: "proxy modules missing"
-  when:
-    - http_proxy_enabled
-    - "'proxy_module' not in httpd_modules.stdout or 'proxy_http_module' not in httpd_modules.stdout"
-
-- name: Fail if headers module missing
-  fail:
-    msg: "headers_module missing"
-  when:
-    - http_proxy_enabled
-    - "'headers_module' not in httpd_modules.stdout"
+      or "'proxy_module' not in httpd_modules.stdout"
+      or "'proxy_http_module' not in httpd_modules.stdout"
+      or "'headers_module' not in httpd_modules.stdout"
 
 - name: Check cert
   stat:
@@ -220,14 +204,19 @@
     - not key_file.stat.exists
 
 # ========================
-# GPU CHECK (SOFT)
+# GPU CHECK (FIXED)
 # ========================
 
 - name: Set GPU check flag
   set_fact:
     gpu_check_enabled: "{{ container.gpu_ids is defined }}"
 
-- name: Gather all container info for GPU check
+- name: Normalize requested GPUs
+  set_fact:
+    requested_gpus: "{{ container.gpu_ids | map('string') | list }}"
+  when: gpu_check_enabled
+
+- name: Gather all container info
   containers.podman.podman_container_info: {}
   register: all_container_info
   when: gpu_check_enabled
@@ -237,12 +226,23 @@
     gpu_usage_map: {}
   when: gpu_check_enabled
 
-- name: Build GPU usage map
+- name: Build GPU usage map (ENV + fallback)
   set_fact:
     gpu_usage_map: "{{ gpu_usage_map | combine({ container_info_name: container_info_gpu_ids }) }}"
   vars:
-    container_info_name: "{{ item.Name | default(item.Name | default('unknown')) | regex_replace('^/', '') }}"
-    container_info_gpu_ids: >-
+    container_info_name: "{{ item.Name | default('unknown') | regex_replace('^/', '') }}"
+
+    env_gpu_ids: >-
+      {{
+        item.Config.Env | default([])
+        | select('match', '^(NVIDIA_VISIBLE_DEVICES|CUDA_VISIBLE_DEVICES)=')
+        | map('regex_replace', '^[^=]+=','')
+        | map('split', ',')
+        | list
+        | flatten
+      }}
+
+    device_gpu_ids: >-
       {{
         item.HostConfig.DeviceRequests
         | default([])
@@ -250,17 +250,24 @@
         | flatten
         | list
       }}
+
+    container_info_gpu_ids: >-
+      {{
+        (env_gpu_ids + device_gpu_ids)
+        | map('string')
+        | list
+        | unique
+      }}
+
   loop: "{{ all_container_info.containers | default([]) }}"
-  loop_control:
-    label: "{{ item.Name | default('unknown') }}"
   when:
     - gpu_check_enabled
     - item.State.Running | default(false)
 
 - name: Extract used GPUs
   set_fact:
-    used_gpus: "{{ gpu_usage_map.values() | list | flatten | list }}"
-  when: gpu_usage_map is defined
+    used_gpus: "{{ gpu_usage_map.values() | list | flatten | map('string') | list }}"
+  when: gpu_check_enabled
 
 - name: Fail if GPU conflict
   fail:
@@ -269,24 +276,16 @@
       used by {{
         gpu_usage_map
         | dict2items
-        | selectattr('value', 'contains', item | string)
+        | selectattr('value', 'contains', item)
         | map(attribute='key')
         | join(', ')
       }},
       requested by {{ container_name }}
   when:
     - gpu_check_enabled
-    - used_gpus is defined
-    - item | string in (used_gpus | map('string') | list)
+    - item in used_gpus
     - not (
         container.force_restart | default(false)
-        and
-        container_name in (
-          gpu_usage_map
-          | dict2items
-          | selectattr('value', 'contains', item | string)
-          | map(attribute='key')
-          | list
-        )
+        and container_name in gpu_usage_map
       )
-  loop: "{{ container.gpu_ids }}"
+  loop: "{{ requested_gpus }}"
