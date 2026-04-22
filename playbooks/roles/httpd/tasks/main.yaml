@@ -1,4 +1,17 @@
 # ========================
+# GUARD (BEST EFFORT SAFETY)
+# ========================
+
+- name: Skip httpd if container failed
+  debug:
+    msg: "Skipping HTTPD for {{ container_name }} (container failed)"
+  when: container_failed | default(false)
+
+- name: End httpd role early if container failed
+  meta: end_task
+  when: container_failed | default(false)
+
+# ========================
 # PATH
 # ========================
 
@@ -20,18 +33,12 @@
     httpd_resolved_ssl_cert_file: >-
       {{
         httpd_target_vars.httpd_ssl_cert_file
-        | default('/etc/pki/tls/certs/' ~ (
-          httpd_target_vars.httpd_server_name
-          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
-        ) ~ '.crt')
+        | default('/etc/pki/tls/certs/' ~ httpd_resolved_server_name ~ '.crt')
       }}
     httpd_resolved_ssl_key_file: >-
       {{
         httpd_target_vars.httpd_ssl_key_file
-        | default('/etc/pki/tls/private/' ~ (
-          httpd_target_vars.httpd_server_name
-          | default(httpd_target_vars.ansible_host | default(httpd_target_host))
-        ) ~ '.key')
+        | default('/etc/pki/tls/private/' ~ httpd_resolved_server_name ~ '.key')
       }}
 
 - name: Decide vhost file
@@ -59,9 +66,18 @@
     group: root
     mode: "0755"
 
+- name: Check if config exists
+  stat:
+    path: "{{ vhost_file }}"
+  register: vhost_stat
+
 - name: Generate timestamp
   set_fact:
     backup_ts: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"
+
+# ========================
+# DEPLOY
+# ========================
 
 - name: Deploy httpd config
   block:
@@ -71,7 +87,7 @@
         src: "{{ vhost_file }}"
         dest: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
         remote_src: true
-      ignore_errors: true
+      when: vhost_stat.stat.exists
 
     - name: Extract httpd backend port
       set_fact:
@@ -79,6 +95,11 @@
           {{
             (container.ports | default([]) | first | default('0:0')).split(':')[0]
           }}
+
+    - name: Fail if invalid backend port
+      fail:
+        msg: "Invalid backend port for {{ container_name }}"
+      when: httpd_port | int == 0
 
     - name: Deploy template
       template:
@@ -95,7 +116,7 @@
 
     - name: Fail if invalid
       fail:
-        msg: "Apache config test failed"
+        msg: "{{ apache_test.stderr | default('Apache config test failed') }}"
       when: apache_test.rc != 0
 
     - name: Reload httpd
@@ -110,12 +131,23 @@
         src: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
         dest: "{{ vhost_file }}"
         remote_src: true
+      when: vhost_stat.stat.exists
       ignore_errors: true
 
     - name: Reload after rollback
       service:
         name: httpd
         state: reloaded
+      ignore_errors: true
 
-    - fail:
-        msg: "HTTPD deploy failed → rollback executed"
+    - name: Mark httpd failure
+      set_fact:
+        httpd_failed: true
+        httpd_error: >-
+          {{
+            ansible_failed_result.msg
+            | default('HTTPD deployment failed')
+          }}
+
+    - debug:
+        msg: "HTTPD failed for {{ container_name }} → rollback executed: {{ httpd_error }}"
