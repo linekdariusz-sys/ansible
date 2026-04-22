@@ -4,7 +4,7 @@ containers:
     image: nexus.local/full-featured:latest
     nodes: [gpu-prod-1, gpu-prod-2, localhost]
 
-    recreate: true
+    force_restart: true
     http_proxy: true
     base_path: /full-featured
 

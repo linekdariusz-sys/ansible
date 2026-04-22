@@ -99,7 +99,7 @@
         name: "{{ container_name }}"
         image: "{{ container.image }}"
         state: started
-        recreate: "{{ container.recreate | default(false) }}"
+        force_restart: "{{ container.force_restart | default(false) }}"
         ports: "{{ container.ports | default(omit) }}"
         volumes: "{{ container.volumes | default(omit) }}"
         env: "{{ container.env | default(omit) }}"

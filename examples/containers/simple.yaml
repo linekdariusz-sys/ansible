@@ -7,7 +7,7 @@ containers:
     ports:
       - "18080:80"
 
-    recreate: false
+    force_restart: true
 
     healthcheck:
       port: 18080
