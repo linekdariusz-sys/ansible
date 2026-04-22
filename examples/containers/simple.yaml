@@ -7,6 +7,10 @@ containers:
     ports:
       - "18080:80"
 
+    http_proxy: true
+    base_path: /nginx
+
+
     force_restart: true
 
     healthcheck:
