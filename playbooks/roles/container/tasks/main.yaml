@@ -129,6 +129,7 @@
         ipc: "{{ container.ipc | default(omit) }}"
         log_driver: "{{ container.log_driver | default(omit) }}"
         log_opt: "{{ container.log_opt | default(omit) }}"
+        pull: true
       register: container_result
 
     - name: Wait for container health
