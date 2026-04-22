@@ -1,153 +1,157 @@
 # ========================
-# GUARD (BEST EFFORT SAFETY)
+# HTTPD (GUARDED)
 # ========================
 
-- name: Skip httpd if container failed
-  debug:
-    msg: "Skipping HTTPD for {{ container_name }} (container failed)"
-  when: container_failed | default(false)
-
-- name: End httpd role early if container failed
-  meta: end_task
-  when: container_failed | default(false)
-
-# ========================
-# PATH
-# ========================
-
-- name: Resolve httpd target host
-  set_fact:
-    httpd_target_host: "{{ node | default(inventory_hostname) }}"
-
-- name: Resolve httpd host variables
-  set_fact:
-    httpd_target_vars: "{{ hostvars[httpd_target_host] | default({}) }}"
-
-- name: Resolve httpd TLS settings
-  set_fact:
-    httpd_resolved_server_name: >-
-      {{
-        httpd_target_vars.httpd_server_name
-        | default(httpd_target_vars.ansible_host | default(httpd_target_host))
-      }}
-    httpd_resolved_ssl_cert_file: >-
-      {{
-        httpd_target_vars.httpd_ssl_cert_file
-        | default('/etc/pki/tls/certs/' ~ httpd_resolved_server_name ~ '.crt')
-      }}
-    httpd_resolved_ssl_key_file: >-
-      {{
-        httpd_target_vars.httpd_ssl_key_file
-        | default('/etc/pki/tls/private/' ~ httpd_resolved_server_name ~ '.key')
-      }}
-
-- name: Decide vhost file
-  set_fact:
-    vhost_file: >-
-      {{
-        '/etc/httpd/conf.d/zzz-root.conf'
-        if container.base_path == '/'
-        else '/etc/httpd/conf.d/' + container.name + '.conf'
-      }}
-
-- name: Set backup directory
-  set_fact:
-    backup_dir: "/etc/httpd/conf.d/.backup"
-
-# ========================
-# PREPARE
-# ========================
-
-- name: Ensure backup directory exists
-  file:
-    path: "{{ backup_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Check if config exists
-  stat:
-    path: "{{ vhost_file }}"
-  register: vhost_stat
-
-- name: Generate timestamp
-  set_fact:
-    backup_ts: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"
-
-# ========================
-# DEPLOY
-# ========================
-
-- name: Deploy httpd config
+- name: HTTPD deploy
+  when: not container_failed | default(false)
   block:
 
-    - name: Backup existing config
-      copy:
-        src: "{{ vhost_file }}"
-        dest: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
-        remote_src: true
-      when: vhost_stat.stat.exists
+    # ========================
+    # PATH
+    # ========================
 
-    - name: Extract httpd backend port
+    - name: Resolve httpd target host
       set_fact:
-        httpd_port: >-
+        httpd_target_host: "{{ node | default(inventory_hostname) }}"
+
+    - name: Resolve httpd host variables
+      set_fact:
+        httpd_target_vars: "{{ hostvars[httpd_target_host] | default({}) }}"
+
+    - name: Resolve httpd TLS settings
+      set_fact:
+        httpd_resolved_server_name: >-
           {{
-            (container.ports | default([]) | first | default('0:0')).split(':')[0]
+            httpd_target_vars.httpd_server_name
+            | default(httpd_target_vars.ansible_host | default(httpd_target_host))
+          }}
+        httpd_resolved_ssl_cert_file: >-
+          {{
+            httpd_target_vars.httpd_ssl_cert_file
+            | default('/etc/pki/tls/certs/' ~ httpd_resolved_server_name ~ '.crt')
+          }}
+        httpd_resolved_ssl_key_file: >-
+          {{
+            httpd_target_vars.httpd_ssl_key_file
+            | default('/etc/pki/tls/private/' ~ httpd_resolved_server_name ~ '.key')
           }}
 
-    - name: Fail if invalid backend port
-      fail:
-        msg: "Invalid backend port for {{ container_name }}"
-      when: httpd_port | int == 0
+    - name: Decide vhost file
+      set_fact:
+        vhost_file: >-
+          {{
+            '/etc/httpd/conf.d/zzz-root.conf'
+            if container.base_path == '/'
+            else '/etc/httpd/conf.d/' + container.name + '.conf'
+          }}
 
-    - name: Deploy template
-      template:
-        src: vhost.conf.j2
-        dest: "{{ vhost_file }}"
+    - name: Set backup directory
+      set_fact:
+        backup_dir: "/etc/httpd/conf.d/.backup"
+
+    # ========================
+    # PREPARE
+    # ========================
+
+    - name: Ensure backup directory exists
+      file:
+        path: "{{ backup_dir }}"
+        state: directory
         owner: root
         group: root
-        mode: "0644"
+        mode: "0755"
 
-    - name: Validate config
-      command: apachectl configtest
-      register: apache_test
-      changed_when: false
+    - name: Check if config exists
+      stat:
+        path: "{{ vhost_file }}"
+      register: vhost_stat
 
-    - name: Fail if invalid
-      fail:
-        msg: "{{ apache_test.stderr | default('Apache config test failed') }}"
-      when: apache_test.rc != 0
-
-    - name: Reload httpd
-      service:
-        name: httpd
-        state: reloaded
-
-  rescue:
-
-    - name: Restore previous config
-      copy:
-        src: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
-        dest: "{{ vhost_file }}"
-        remote_src: true
-      when: vhost_stat.stat.exists
-      ignore_errors: true
-
-    - name: Reload after rollback
-      service:
-        name: httpd
-        state: reloaded
-      ignore_errors: true
-
-    - name: Mark httpd failure
+    - name: Generate timestamp
       set_fact:
-        httpd_failed: true
-        httpd_error: >-
-          {{
-            ansible_failed_result.msg
-            | default('HTTPD deployment failed')
-          }}
+        backup_ts: "{{ lookup('pipe', 'date +%Y%m%d%H%M%S') }}"
 
-    - debug:
-        msg: "HTTPD failed for {{ container_name }} → rollback executed: {{ httpd_error }}"
+    # ========================
+    # DEPLOY
+    # ========================
+
+    - name: Deploy httpd config
+      block:
+
+        - name: Backup existing config
+          copy:
+            src: "{{ vhost_file }}"
+            dest: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+            remote_src: true
+          when: vhost_stat.stat.exists
+
+        - name: Extract httpd backend port
+          set_fact:
+            httpd_port: >-
+              {{
+                (container.ports | default([]) | first | default('0:0')).split(':')[0]
+              }}
+
+        - name: Fail if invalid backend port
+          fail:
+            msg: "Invalid backend port for {{ container_name }}"
+          when: httpd_port | int == 0
+
+        - name: Deploy template
+          template:
+            src: vhost.conf.j2
+            dest: "{{ vhost_file }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Validate config
+          command: apachectl configtest
+          register: apache_test
+          changed_when: false
+
+        - name: Fail if invalid
+          fail:
+            msg: "{{ apache_test.stderr | default('Apache config test failed') }}"
+          when: apache_test.rc != 0
+
+        - name: Reload httpd
+          service:
+            name: httpd
+            state: reloaded
+
+      rescue:
+
+        - name: Restore previous config
+          copy:
+            src: "{{ backup_dir }}/{{ vhost_file | basename }}.{{ backup_ts }}"
+            dest: "{{ vhost_file }}"
+            remote_src: true
+          when: vhost_stat.stat.exists
+          ignore_errors: true
+
+        - name: Reload after rollback
+          service:
+            name: httpd
+            state: reloaded
+          ignore_errors: true
+
+        - name: Mark httpd failure
+          set_fact:
+            httpd_failed: true
+            httpd_error: >-
+              {{
+                ansible_failed_result.msg
+                | default('HTTPD deployment failed')
+              }}
+
+        - debug:
+            msg: "HTTPD failed for {{ container_name }} → rollback executed: {{ httpd_error }}"
+
+# ========================
+# OPTIONAL DEBUG (SKIPPED CASE)
+# ========================
+
+- name: Skip HTTPD info
+  debug:
+    msg: "HTTPD skipped for {{ container_name }} (container failed)"
+  when: container_failed | default(false)
