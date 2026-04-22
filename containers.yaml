@@ -65,7 +65,7 @@ containers:
       GF_SECURITY_ADMIN_PASSWORD: admin
 
     http_proxy: true
-    recreate: true
+    force_restart: true
 
     healthcheck:
       port: 9300

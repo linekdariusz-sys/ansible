@@ -279,7 +279,7 @@
     - used_gpus is defined
     - item | string in (used_gpus | map('string') | list)
     - not (
-        container.recreate | default(false)
+        container.force_restart | default(false)
         and
         container_name in (
           gpu_usage_map
