@@ -9,7 +9,8 @@ containers:
 
     recreate: false
 
-    monitoring:
-      url: "http://localhost:18080/"
-      expected_status: 200
-      timeout: 5
+    healthcheck:
+      port: 18080
+      path: /
+
+    startup_timeout: 30

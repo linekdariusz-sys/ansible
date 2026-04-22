@@ -1,300 +1,147 @@
-# ansible_podman
+# ansible_podman - etap1 deploy
 
-Projekt do zarzadzania kontenerami Podman przez Ansible:
+Etap 1 projektu obejmuje tylko wdrazanie kontenerow Podman przez Ansible:
 
-- deploy na wielu nodach z fallbackiem,
-- remove z podsumowaniem wynikow,
-- monitoring + self-healing + raport HTML,
-- opcjonalny reverse proxy przez `httpd` z TLS.
+- deploy kontenerow na wielu nodach z fallbackiem,
+- walidacje `containers.yaml`,
+- preflight hosta przed wdrozeniem,
+- logowanie do registry,
+- uruchamianie kontenerow przez `containers.podman.podman_container`,
+- opcjonalny reverse proxy przez `httpd` z TLS,
+- przyklady definicji kontenerow i podstawowe testy.
 
-## Szybki start
+Remove, monitoring runtime, self-healing i raport HTML sa poza zakresem tej galezi.
 
-## 1) Wymagania
+## Wymagania
 
 - Ansible na maszynie sterujacej.
 - Kolekcja `containers.podman`.
 - Dostep do hostow z `inventory/hosts.yaml`.
-- Na hostach: `podman`, opcjonalnie `httpd` i certyfikaty TLS.
+- Na hostach docelowych: `podman`.
+- Dla `http_proxy: true`: `httpd`, wymagane moduly Apache i certyfikaty TLS.
 
-Przykladowa instalacja kolekcji:
+Instalacja kolekcji:
 
 ```bash
 ansible-galaxy collection install containers.podman
 ```
 
-## 2) Gdzie co jest
+## Struktura
 
-- Definicje kontenerow: `containers.yaml`
-- Inventory hostow: `inventory/hosts.yaml`
-- Sekrety/logowanie do registry: `group_vars/all.yaml`
-- Playbooki:
-  - `playbooks/deploy_dispatch.yaml`
-  - `playbooks/remove_dispatch.yaml`
-  - `playbooks/monitor.yaml`
+- `containers.yaml` - glowna definicja kontenerow.
+- `examples/containers/` - przyklady definicji dla etapu deploy.
+- `inventory/hosts.yaml` - hosty docelowe i ich atrybuty.
+- `host_vars/example-host.yaml` - przyklad hostowych ustawien TLS/httpd.
+- `group_vars/all.yaml` - konfiguracja registry.
+- `playbooks/deploy_dispatch.yaml` - glowny entrypoint deploy.
+- `playbooks/tasks/deploy/` - techniczne taski deploy per kontener i per node.
+- `playbooks/roles/` - role `preflight`, `registry`, `container`, `httpd`.
+- `tests/` - podstawowe testy lokalne.
 
-## 3) Podstawowe komendy
+## Deploy
 
-Deploy:
+Deploy wszystkich kontenerow z `containers.yaml`:
 
 ```bash
 ansible-playbook -i inventory/hosts.yaml playbooks/deploy_dispatch.yaml -e @containers.yaml
 ```
 
-Remove:
+Deploy pojedynczego pliku przykladowego:
 
 ```bash
-ansible-playbook -i inventory/hosts.yaml playbooks/remove_dispatch.yaml -e @containers.yaml
+ansible-playbook -i inventory/hosts.yaml playbooks/deploy_dispatch.yaml -e @examples/containers/simple.yaml
 ```
 
-Monitor + raport:
+Lokalny deploy testowy bez logowania do registry:
 
 ```bash
-ansible-playbook -i inventory/hosts.yaml playbooks/monitor.yaml -e @containers.yaml
+ansible-playbook -i inventory/hosts.yaml playbooks/deploy_dispatch.yaml \
+  -e @examples/containers/simple.yaml \
+  -e '{"registry":{"enabled":false}}'
 ```
 
-Syntax check:
+## Testy
 
-```bash
-ansible-playbook -i inventory/hosts.yaml playbooks/deploy_dispatch.yaml --syntax-check -e @containers.yaml
-```
-
-Podstawowe testy:
+Syntax-check dla playbooka deploy i przykladow:
 
 ```bash
 tests/run_syntax_checks.sh
-tests/smoke_local_simple.sh
 ```
 
-`run_syntax_checks.sh` sprawdza glowne playbooki i przyklady z `examples/containers/`.
-`smoke_local_simple.sh` uruchamia lokalny deploy/monitor/remove prostego kontenera bez GPU i sprzata po sobie.
+Smoke test lokalnego deploya bez GPU:
 
----
+```bash
+tests/smoke_local_deploy.sh
+```
 
-## Architektura w skrocie
+Smoke test uruchamia `nginx-simple-v1`, weryfikuje go przez `podman_container_info`
+i sprzata kontener bez uzycia playbooka remove, bo remove nie nalezy do etapu 1.
 
-### Deploy
+## Kontrakt `containers.yaml`
 
-1. Walidacja `containers.yaml` (`validate_containers_schema.yaml`).
-2. Dla kazdego kontenera: proba deployu na kolejnych hostach z listy `nodes`.
-3. Na nodzie: `preflight` -> `registry` -> `container` -> opcjonalnie `httpd`.
-4. Zbiorcze `deploy_results` i fail przy bledach.
-
-### Remove
-
-1. Walidacja danych.
-2. Proba usuniecia z kolejnych hostow.
-3. Usuniecie kontenera i opcjonalnie configu `httpd`.
-4. `remove_results` i fail przy bledach.
-
-### Monitor
-
-1. Walidacja danych.
-2. Sprawdzenie reachability hosta i stanu kontenera.
-3. Jesli kontener nie istnieje -> auto-deploy (self-healing).
-4. Healthcheck URL.
-5. Agregacja `all_reports` i generacja `report.html`.
-
----
-
-## Parametryzacja `containers.yaml` (najwazniejsze)
-
-To jest glowny plik sterujacy zachowaniem projektu.
-
-## Struktura ogolna
+Minimalna definicja:
 
 ```yaml
 containers:
   - name: my-service
     version: v1
-    image: my-registry/my-image:latest
+    image: docker.io/library/nginx:alpine
     nodes: [localhost]
 ```
 
-### Pola wymagane
+Pola wymagane:
 
 - `name` - nazwa logiczna kontenera.
-- `version` - wersja dolaczana do nazwy runtime (`<name>-<version>`).
-- `nodes` - lista hostow z inventory, na ktorych wolno uruchomic kontener.
-- `image` - wymagane przy deploy.
+- `version` - wersja dolaczana do nazwy runtime: `<name>-<version>`.
+- `image` - obraz kontenera.
+- `nodes` - lista hostow z inventory, na ktorych wolno wykonac deploy.
 
-### Pola opcjonalne (najczesciej uzywane)
+Najczesciej uzywane pola opcjonalne:
 
-- `ports` - mapowania `HOST:CONTAINER`, np. `"9300:3000"`.
-- `volumes` - mounty Podmana, np. `"/data:/var/lib/app:z"`.
-- `env` - zmienne srodowiskowe (mapa klucz-wartosc).
-- `command` - komenda nadpisujaca ENTRYPOINT/CMD (lista stringow).
-- `cap_add` / `cap_drop` - capabilities kontenera, np. `SYS_ADMIN`.
-- `shm_size` - rozmiar `/dev/shm`, np. `4g`.
-- `device` - dodatkowe urzadzenia przekazywane do kontenera.
-- `privileged`, `security_opt`, `restart_policy`, `memory`, `cpus`, `userns`, `pid`, `ipc` - natywne opcje `containers.podman.podman_container`.
-- `extra_args` - legacy escape hatch; obslugiwane sa tylko `--cap-add=...` i `--shm-size=...`. Preferuj jawne pola powyzej.
-- `recreate` - jesli `true`, kontener jest usuwany i tworzony ponownie.
-- `http_proxy` - jesli `true`, tworzony jest vhost `httpd`.
-- `base_path` - sciezka reverse proxy, np. `/grafana` albo `/`.
-- `healthcheck` - startup healthcheck wykonywany po deploy.
-- `monitoring` - healthcheck runtime wykonywany przez playbook monitorujacy.
-- `monitoring.method` - metoda HTTP dla monitoringu (`GET` lub `POST`, domyslnie `GET`).
-- `monitoring.headers` - naglowki HTTP dla monitoringu (np. `api_key`).
-- `monitoring.body` - payload dla zapytan `POST`.
-- `monitoring.body_format` - format body (domyslnie `json`).
-- `monitoring.expected_status` - oczekiwany status HTTP (domyslnie `200`).
-- `monitoring.timeout` - timeout zapytania monitorujacego w sekundach.
-- `gpu_ids` - lista GPU, np. `[0,1]`.
-- `gpu_strict` - gdy `true`, brak GPU powoduje fail deployu.
+- `ports` - mapowania portow, np. `"18080:80"`.
+- `volumes` - bind mounty, np. `"/data:/var/lib/app:z"`.
+- `env` - zmienne srodowiskowe jako mapa.
+- `command` - komenda kontenera jako lista.
+- `recreate` - wymuszenie odtworzenia kontenera.
+- `healthcheck` - startup healthcheck po deploy.
 - `startup_timeout` - czas oczekiwania na startup healthcheck.
+- `http_proxy` i `base_path` - wlaczenie i sciezka reverse proxy przez `httpd`.
+- `gpu_ids` i `gpu_strict` - przypisanie GPU przez CDI `nvidia.com/gpu=...`.
+- `cap_add`, `cap_drop`, `shm_size`, `device`, `security_opt`, `privileged`.
+- `restart_policy`, `network`, `memory`, `cpus`, `userns`, `pid`, `ipc`.
 
-## Przyklad 1: lekki kontener (Grafana) z proxy
+`extra_args` istnieje tylko jako legacy compatibility dla:
 
-```yaml
-containers:
-  - name: grafana                        # Nazwa logiczna serwisu
-    version: v1                          # Wersja runtime; finalnie: grafana-v1
-    image: grafana/grafana:latest        # Obraz kontenera
-    nodes: [localhost, server]           # Kolejnosc fallbacku nodow
+- `--cap-add=...`
+- `--shm-size=...`
 
-    ports:
-      - "9300:3000"                      # HOST:CONTAINER (host expose 9300)
+Nowe opcje powinny byc jawnie mapowane na pola `containers.podman.podman_container`.
 
-    env:
-      GF_SECURITY_ADMIN_PASSWORD: admin  # Sekret -> produkcyjnie do Vault
+## Przyklady
 
-    volumes:
-      - "/home/darek/grafana:/var/lib/grafana:z"  # Persistencja danych
+- `examples/containers/simple.yaml` - prosty deploy HTTP.
+- `examples/containers/gpu.yaml` - deploy workloadu GPU.
+- `examples/containers/full.yaml` - rozbudowany przyklad z wieloma opcjami.
 
-    http_proxy: true                     # Wlaczenie vhosta httpd
-    base_path: "/"                       # Publikacja pod root URL
-    recreate: true                       # Wymusza restart przy deploy
+## TLS/httpd przez host_vars
 
-    healthcheck:
-      port: 9300                         # Sprawdzane lokalnie po deploy
-      path: /api/health
-
-    startup_timeout: 100                 # Czas na uzyskanie HTTP 200
-
-    monitoring:
-      url: "http://localhost:9300/api/health"  # Runtime monitoring URL
-```
-
-## Przyklad 2: workload GPU (bez ograniczania uprawnien)
+Hostowe ustawienia `httpd` mozna podac w `host_vars/<host>.yaml`:
 
 ```yaml
-containers:
-  - name: llm-big
-    version: v1
-    image: nexus.local/vllm:latest
-    nodes: [gpu-prod-1, localhost]       # Preferowany host GPU + fallback
-
-    gpu_ids: [0, 1, 2]                   # Konkretne GPU do przypisania
-    gpu_strict: true                     # Fail, jesli GPU niedostepne
-
-    ports:
-      - "9502:8000"
-
-    base_path: "/llm-big"
-
-    shm_size: 4g                         # Przyklad dla modeli wymagajacych RAM shared
-    cap_add:
-      - SYS_ADMIN                        # Dozwolone gdy workload tego wymaga
-
-    command:
-      - "python"
-      - "serve.py"
-      - "--model"
-      - "llama"
-
-    healthcheck:
-      port: 9502
-      path: /health
-
-    monitoring:
-      url: "http://localhost:9502/api/health"
+httpd_server_name: app.example.com
+httpd_ssl_cert_file: /etc/pki/tls/certs/app.example.com.crt
+httpd_ssl_key_file: /etc/pki/tls/private/app.example.com.key
 ```
 
-## Przyklad 3: monitoring POST (LLM probe z naglowkami i JSON)
+Jesli tych zmiennych nie ma, fallback to:
 
-```yaml
-containers:
-  - name: llm-chat
-    version: v1
-    image: nexus.local/llm-chat:latest
-    nodes: [gpu-prod-1]
-    ports:
-      - "9600:8000"
-
-    monitoring:
-      url: "http://localhost:9600/v1/chat/completions" # Endpoint monitorowany
-      method: "POST"                                   # Monitoring obsluguje GET i POST
-      expected_status: 200                             # Oczekiwany kod odpowiedzi
-      timeout: 10                                      # Timeout requestu
-      headers:
-        api_key: "replace-with-real-key"               # Przykladowy custom header
-        Content-Type: "application/json"
-      body_format: "json"                              # Payload jako JSON
-      body:
-        model: "llama-3.1"
-        messages:
-          - role: "user"
-            content: "ping"
-        max_tokens: 8
-        temperature: 0
+```text
+server_name = ansible_host albo nazwa hosta z inventory
+cert       = /etc/pki/tls/certs/<server_name>.crt
+key        = /etc/pki/tls/private/<server_name>.key
 ```
 
-## Walidacja schematu - co sprawdzamy automatycznie
+## Bezpieczenstwo
 
-Playbooki uruchamiaja `playbooks/validate_containers_schema.yaml` i sprawdzaja:
-
-- czy `containers` to niepusta lista,
-- wymagane pola (`name`, `version`, `nodes`, a w deploy dodatkowo `image`),
-- typy pol opcjonalnych,
-- format portow (`NNNN:NNNN`).
-
-To walidacja strukturalna: nie ogranicza workloadow GPU ani specjalnych capability.
-
-## Przyklady definicji
-
-Gotowe warianty startowe sa w `examples/containers/`:
-
-- `simple.yaml` - prosty kontener HTTP.
-- `gpu.yaml` - kontener GPU z `gpu_ids`, `shm_size` i `cap_add`.
-- `monitoring_post_headers.yaml` - monitoring `POST` z naglowkami i JSON body.
-- `full.yaml` - rozbudowany przyklad z wiekszoscia wspieranych opcji `podman_container`.
-
-Przyklad hostowych ustawien TLS dla `httpd` jest w `host_vars/example-host.yaml`.
-
----
-
-## inventory/hosts.yaml - jak mapowac hosty
-
-Przykladowy host musi miec nazwe zgodna z wpisami w `nodes`:
-
-```yaml
-all:
-  hosts:
-    gpu-prod-1:
-      ansible_host: gpu-prod-1
-      gpus:
-        - { id: 0 }
-        - { id: 1 }
-```
-
----
-
-## Bezpieczenstwo i dobre praktyki
-
-- Trzymaj sekrety (`registry.password`, hasla aplikacyjne) poza plaintextem:
-  - `ansible-vault`,
-  - zmienne srodowiskowe CI/CD.
-- Testuj deploy najpierw na pojedynczym kontenerze.
-- Uzywaj `--check` i `--syntax-check` przy zmianach playbookow.
-- Przy `http_proxy: true` upewnij sie, ze certyfikaty sa obecne na hoście.
-
----
-
-## Onboarding nowej osoby (checklista)
-
-1. Przeczytaj `containers.yaml` i `inventory/hosts.yaml`.
-2. Sprawdz dostep SSH/become do hostow.
-3. Ustaw sekrety registry w `group_vars/all.yaml` lub Vault.
-4. Uruchom `--syntax-check`.
-5. Zrob deploy jednego kontenera testowego.
-6. Uruchom monitoring i otworz wygenerowany `report.html`.
+`group_vars/all.yaml` zawiera przykladowe dane registry. W srodowisku
+produkcyjnym przenies je do `ansible-vault` albo innego mechanizmu sekretow.

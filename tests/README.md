@@ -8,17 +8,19 @@ Basic local checks for this Ansible/Podman project.
 tests/run_syntax_checks.sh
 ```
 
-This validates the main playbooks with `containers.yaml` and every example in
+This validates the deploy playbook with `containers.yaml` and every example in
 `examples/containers/`.
 
-## Local Smoke Test
+## Local Deploy Smoke Test
 
 ```bash
-tests/smoke_local_simple.sh
+tests/smoke_local_deploy.sh
 ```
 
-This deploys `examples/containers/simple.yaml` on `localhost`, runs monitoring,
-removes the container, and verifies that `nginx-simple-v1` is absent.
+This deploys `examples/containers/simple.yaml` on `localhost` and verifies that
+`nginx-simple-v1` exists. Cleanup is handled directly with
+`containers.podman.podman_container state=absent`, because etap1 intentionally
+does not include a remove playbook.
 
 The smoke test:
 

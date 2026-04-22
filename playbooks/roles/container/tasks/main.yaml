@@ -2,52 +2,15 @@
 # INIT
 # ========================
 
-- name: Set action
-  set_fact:
-    lifecycle_action: "{{ lifecycle_action | default('deploy') }}"
-
 - name: Container name
   set_fact:
     container_name: "{{ container.name }}-{{ container.version }}"
 
-- name: Init flags
+- name: Init deploy flags
   set_fact:
     container_failed: false
     container_skip: false
     container_error: ""
-
-# ========================
-# REMOVE MODE
-# ========================
-
-- name: Check container before remove
-  containers.podman.podman_container_info:
-    name:
-      - "{{ container_name }}"
-  register: remove_info
-  when: lifecycle_action == "remove"
-
-- name: Set remove existence flag
-  set_fact:
-    remove_existed: "{{ (remove_info.containers | default([]) | length) > 0 }}"
-  when: lifecycle_action == "remove"
-
-- name: Remove container
-  containers.podman.podman_container:
-    name: "{{ container_name }}"
-    state: absent
-  register: remove_result
-  failed_when: false
-  when:
-    - lifecycle_action == "remove"
-    - remove_existed
-
-- name: Log remove result
-  debug:
-    msg: >-
-      Container {{ container_name }}
-      {{ 'removed' if remove_existed else 'not found' }}
-  when: lifecycle_action == "remove"
 
 # ========================
 # GPU CHECK
@@ -58,9 +21,7 @@
   register: gpu_check
   failed_when: false
   changed_when: false
-  when:
-    - lifecycle_action != "remove"
-    - container.gpu_ids is defined
+  when: container.gpu_ids is defined
 
 - name: Detect GPU error
   set_fact:
@@ -68,7 +29,6 @@
     container_failed: true
     container_error: "nvidia-smi failed or NVIDIA GPU is unavailable"
   when:
-    - lifecycle_action != "remove"
     - container.gpu_ids is defined
     - container.gpu_strict | default(true)
     - gpu_check.rc is defined
@@ -84,14 +44,11 @@
     podman_cap_add: "{{ container.cap_add | default([]) }}"
     podman_shm_size: "{{ container.shm_size | default('') }}"
     unsupported_extra_args: []
-  when: lifecycle_action == "deploy"
 
 - name: Add GPU devices
   set_fact:
     podman_device: "{{ podman_device + [ 'nvidia.com/gpu=' ~ (container.gpu_ids | join(',')) ] }}"
-  when:
-    - lifecycle_action == "deploy"
-    - container.gpu_ids is defined
+  when: container.gpu_ids is defined
 
 - name: Translate supported legacy extra_args
   set_fact:
@@ -120,7 +77,6 @@
         )
       }}
   loop: "{{ container.extra_args | default([]) }}"
-  when: lifecycle_action == "deploy"
 
 - name: Fail on unsupported legacy extra_args
   fail:
@@ -128,18 +84,14 @@
       Unsupported container.extra_args for {{ container_name }}: {{ unsupported_extra_args }}.
       Use explicit podman_container fields such as cap_add, shm_size, device,
       privileged, security_opt, restart_policy, memory, cpus, userns, pid or ipc.
-  when:
-    - lifecycle_action == "deploy"
-    - unsupported_extra_args | length > 0
+  when: unsupported_extra_args | length > 0
 
 # ========================
 # DEPLOY + HEALTHCHECK
 # ========================
 
 - name: Deploy container with podman_container
-  when:
-    - lifecycle_action == "deploy"
-    - not container_skip
+  when: not container_skip
   block:
 
     - name: Ensure container is started
@@ -221,6 +173,5 @@
     container_failed: true
     container_error: "{{ container_result.msg | default('podman_container failed') }}"
   when:
-    - lifecycle_action == "deploy"
     - container_result is defined
     - container_result.failed | default(false)

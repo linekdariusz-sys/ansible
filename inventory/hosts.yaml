@@ -1,8 +1,4 @@
 all:
-  children:
-    # Pusta grupa — w runtime playbooks/monitor.yaml uzupełnia ją add_host z containers.nodes
-    monitor_hosts:
-      hosts: {}
   hosts:
     gpu-prod-1:
       ansible_host: gpu-prod-1

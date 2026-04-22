@@ -8,8 +8,6 @@ mkdir -p .ansible/tmp
 
 echo "==> Syntax check: main containers.yaml"
 ansible-playbook -i inventory/hosts.yaml playbooks/deploy_dispatch.yaml --syntax-check -e @containers.yaml
-ansible-playbook -i inventory/hosts.yaml playbooks/remove_dispatch.yaml --syntax-check -e @containers.yaml
-ansible-playbook -i inventory/hosts.yaml playbooks/monitor.yaml --syntax-check -e @containers.yaml
 
 echo "==> Syntax check: example container definitions"
 for example in examples/containers/*.yaml; do

@@ -65,7 +65,6 @@
       - item.memory_swap is not defined or item.memory_swap is string
       - item.cpus is not defined or item.cpus is string
       - item.startup_timeout is not defined or (item.startup_timeout | int) > 0
-      - item.monitoring is not defined or item.monitoring is mapping
       - item.healthcheck is not defined or item.healthcheck is mapping
     fail_msg: "Container '{{ item.name | default('unnamed') }}' has invalid optional field type."
   loop: "{{ containers_to_validate }}"

@@ -78,19 +78,3 @@ containers:
       path: /health
 
     startup_timeout: 180
-
-    monitoring:
-      url: "http://localhost:9700/v1/health/deep"
-      method: POST
-      expected_status: 200
-      timeout: 20
-      headers:
-        Content-Type: application/json
-        X-Probe: ansible-monitor
-      body_format: json
-      body:
-        checks:
-          - database
-          - model
-          - queue
-        verbose: false
