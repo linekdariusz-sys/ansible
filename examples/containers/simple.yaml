@@ -10,7 +10,8 @@ containers:
     http_proxy: true
     base_path: /nginx
 
-
+    gpu_ids: [0]
+    gpu_strict: true
     force_restart: true
 
     healthcheck:

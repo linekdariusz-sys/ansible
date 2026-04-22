@@ -124,7 +124,6 @@
     httpd_target_vars: "{{ hostvars[httpd_target_host] | default({}) }}"
   when: http_proxy_enabled
 
-
 - name: Resolve httpd server name
   set_fact:
     httpd_resolved_server_name: >-
@@ -132,7 +131,7 @@
         httpd_target_vars.httpd_server_name
         | default(httpd_target_vars.ansible_host | default(httpd_target_host))
       }}
-    when: http_proxy_enabled
+  when: http_proxy_enabled
 
 - name: Resolve httpd TLS settings
   set_fact:
@@ -146,7 +145,7 @@
         httpd_target_vars.httpd_ssl_key_file
         | default('/etc/pki/tls/private/' ~ httpd_resolved_server_name ~ '.key')
       }}
-    when: http_proxy_enabled
+  when: http_proxy_enabled
 
 - name: Check httpd installed
   command: which httpd
@@ -178,7 +177,7 @@
       'proxy_module' not in httpd_modules.stdout or
       'proxy_http_module' not in httpd_modules.stdout or
       'headers_module' not in httpd_modules.stdout
-    
+
 - name: Check cert
   stat:
     path: "{{ httpd_resolved_ssl_cert_file }}"
@@ -206,7 +205,7 @@
     - not key_file.stat.exists
 
 # ========================
-# GPU CHECK (FIXED)
+# GPU CHECK (FINAL LOGIC)
 # ========================
 
 - name: Set GPU check flag
@@ -218,6 +217,39 @@
     requested_gpus: "{{ container.gpu_ids | map('string') | list }}"
   when: gpu_check_enabled
 
+# --- HARD REQUIREMENT: GPU must exist ---
+
+- name: Check nvidia-smi
+  command: nvidia-smi -L
+  register: nvidia_smi
+  changed_when: false
+  ignore_errors: true
+  when: gpu_check_enabled
+
+- name: Fail if GPU requested but not available
+  fail:
+    msg: "GPU requested ({{ container.gpu_ids }}) but no GPU available"
+  when:
+    - gpu_check_enabled
+    - nvidia_smi.rc != 0
+
+- name: Extract available GPUs
+  set_fact:
+    available_gpus: "{{ nvidia_smi.stdout_lines | map('regex_search', 'GPU ([0-9]+):', '\\1') | list }}"
+  when:
+    - gpu_check_enabled
+    - nvidia_smi.rc == 0
+
+- name: Fail if requested GPU does not exist
+  fail:
+    msg: "Requested GPU {{ item }} not available. Available: {{ available_gpus }}"
+  loop: "{{ requested_gpus }}"
+  when:
+    - gpu_check_enabled
+    - item not in available_gpus
+
+# --- CONFLICT CHECK ---
+
 - name: Gather all container info
   containers.podman.podman_container_info: {}
   register: all_container_info
@@ -228,7 +260,7 @@
     gpu_usage_map: {}
   when: gpu_check_enabled
 
-- name: Build GPU usage map (ENV + fallback)
+- name: Build GPU usage map
   set_fact:
     gpu_usage_map: "{{ gpu_usage_map | combine({ container_info_name: container_info_gpu_ids }) }}"
   vars:
@@ -271,7 +303,7 @@
     used_gpus: "{{ gpu_usage_map.values() | list | flatten | map('string') | list }}"
   when: gpu_check_enabled
 
-- name: Fail if GPU conflict
+- name: Fail if GPU conflict (strict mode)
   fail:
     msg: >-
       GPU {{ item }} conflict:
@@ -281,13 +313,9 @@
         | selectattr('value', 'contains', item)
         | map(attribute='key')
         | join(', ')
-      }},
-      requested by {{ container_name }}
+      }}
   when:
     - gpu_check_enabled
     - item in used_gpus
-    - not (
-        container.force_restart | default(false)
-        and container_name in gpu_usage_map
-      )
+    - container.gpu_strict | default(false)
   loop: "{{ requested_gpus }}"
